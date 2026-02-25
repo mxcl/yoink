@@ -40,8 +40,8 @@ ls: ./deno: No such file or directory
 Pin a release with `@version`:
 
 ```sh
-$ sh <(curl https://yoink.sh) mxcl/yoink@0.4.1 --version
-yoink 0.4.1
+$ sh <(curl https://yoink.sh) mxcl/yoink@0.5.0 --version
+yoink 0.5.0
 ```
 
 > [!TIP]
