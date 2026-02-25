@@ -37,6 +37,13 @@ $ ls ./deno
 ls: ./deno: No such file or directory
 ```
 
+Pin a release with `@version`:
+
+```sh
+$ sh <(curl https://yoink.sh) mxcl/yoink@0.4.1 --version
+yoink 0.4.1
+```
+
 > [!TIP]
 >
 > Installing things can have unexpected effects on systems.
@@ -150,7 +157,7 @@ Rust supports.
 - I tried all the others and didn’t like them.
 - We provide a curl one-liner so you don’t even need to install yoink to
   use it. Which is especially nice for READMEs.
-- If you pass args after `owner/repo`, yoink runs the binary without
+- If you pass args after `owner/repo[@version]`, yoink runs the binary without
   saving it.
 
 

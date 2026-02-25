@@ -120,14 +120,14 @@ where
     }
 
     let Some(repo) = args.get(index) else {
-        eprintln!("yoink: expected owner/repo as the first argument");
+        eprintln!("yoink: expected owner/repo[@version] as the first argument");
         print_usage();
         return ExitCode::from(2);
     };
     let rest: Vec<String> = args.iter().skip(index + 1).cloned().collect();
 
     if !yoink::is_repo_shape(repo) {
-        eprintln!("yoink: expected owner/repo as the first argument");
+        eprintln!("yoink: expected owner/repo[@version] as the first argument");
         print_usage();
         return ExitCode::from(2);
     }
@@ -242,7 +242,7 @@ where
 
 fn print_usage() {
     eprintln!("usage:");
-    eprintln!("  yoink [-jI] [-C dir] <owner/repo> [args...]");
+    eprintln!("  yoink [-jI] [-C dir] <owner/repo[@version]> [args...]");
     eprintln!("  yoink --version");
 }
 
@@ -546,6 +546,59 @@ mod tests {
         let _guard = EnvGuard::set("YOINK_GITHUB_API_BASE", &server.base);
         let code = run_with_args(vec!["mxcl/tool".to_string(), "arg".to_string()]);
         assert_eq!(code, ExitCode::from(1));
+
+        server.finish();
+    }
+
+    #[test]
+    #[serial]
+    fn versioned_download_uses_tagged_release() {
+        let server = TestServer::new(|base| {
+            let mut responses = BTreeMap::new();
+            let url = format!("{base}/download/tool");
+            let body = format!(
+                "{{\"tag_name\":\"v1.0.0\",\"assets\":[{{\"name\":\"tool\",\"browser_download_url\":\"{url}\"}}]}}"
+            );
+            responses.insert(
+                "/repos/mxcl/tool/releases/tags/1.0.0".to_string(),
+                body.into_bytes(),
+            );
+            responses.insert("/download/tool".to_string(), b"bin".to_vec());
+            responses
+        });
+
+        let cwd = tempfile::tempdir().expect("temp dir");
+        let _cwd_guard = DirGuard::set(cwd.path());
+        let _guard = EnvGuard::set("YOINK_GITHUB_API_BASE", &server.base);
+        let code = run_with_args(vec!["mxcl/tool@1.0.0".to_string()]);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(cwd.path().join("tool").exists());
+
+        server.finish();
+    }
+
+    #[test]
+    #[serial]
+    #[cfg(unix)]
+    fn versioned_run_branch_executes_binary() {
+        let server = TestServer::new(|base| {
+            let mut responses = BTreeMap::new();
+            let url = format!("{base}/download/tool");
+            let body = format!(
+                "{{\"tag_name\":\"v1.0.0\",\"assets\":[{{\"name\":\"tool\",\"browser_download_url\":\"{url}\"}}]}}"
+            );
+            let script = b"#!/bin/sh\nexit 5\n";
+            responses.insert(
+                "/repos/mxcl/tool/releases/tags/1.0.0".to_string(),
+                body.into_bytes(),
+            );
+            responses.insert("/download/tool".to_string(), script.to_vec());
+            responses
+        });
+
+        let _guard = EnvGuard::set("YOINK_GITHUB_API_BASE", &server.base);
+        let code = run_with_args(vec!["mxcl/tool@1.0.0".to_string(), "--version".to_string()]);
+        assert_eq!(code, ExitCode::from(5));
 
         server.finish();
     }

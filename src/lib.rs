@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use fs2::FileExt;
-use reqwest::blocking::Client;
+use reqwest::{blocking::Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
@@ -49,9 +49,9 @@ pub struct DownloadSummary {
 }
 
 pub fn release_info(repo: &str) -> Result<ReleaseInfo> {
-    let (owner, name) = parse_repo(repo)?;
+    let (owner, name, version) = parse_repo_ref(repo)?;
     let client = github_client()?;
-    resolve_release_info(&client, &owner, &name)
+    resolve_release_info(&client, &owner, &name, version.as_deref())
 }
 
 pub fn download_to_dir(repo: &str, dest_dir: &Path) -> Result<DownloadSummary> {
@@ -120,7 +120,7 @@ fn install_with_version(repo: &str) -> Result<(PathBuf, String)> {
 }
 
 pub fn is_repo_shape(input: &str) -> bool {
-    parse_repo(input).is_ok()
+    parse_repo_ref(input).is_ok()
 }
 
 pub fn run(repo: &str, args: &[String]) -> Result<i32> {
@@ -189,6 +189,20 @@ fn parse_repo(repo: &str) -> Result<(String, String)> {
     Ok((owner.to_string(), name.to_string()))
 }
 
+fn parse_repo_ref(repo: &str) -> Result<(String, String, Option<String>)> {
+    let (repo, version) = if let Some((repo, version)) = repo.split_once('@') {
+        if version.is_empty() {
+            bail!("expected version after @");
+        }
+        (repo, Some(version.to_string()))
+    } else {
+        (repo, None)
+    };
+
+    let (owner, name) = parse_repo(repo)?;
+    Ok((owner, name, version))
+}
+
 struct PreparedBinary {
     owner: String,
     name: String,
@@ -202,9 +216,9 @@ struct PreparedBinary {
 }
 
 fn prepare_binary(repo: &str) -> Result<PreparedBinary> {
-    let (owner, name) = parse_repo(repo)?;
+    let (owner, name, version) = parse_repo_ref(repo)?;
     let client = github_client()?;
-    let info = resolve_release_info(&client, &owner, &name)?;
+    let info = resolve_release_info(&client, &owner, &name, version.as_deref())?;
 
     let temp_dir = tempfile::tempdir().context("create temp dir")?;
     let download_path = temp_dir.path().join(&info.asset_name);
@@ -281,8 +295,13 @@ fn github_api_base() -> String {
     env::var("YOINK_GITHUB_API_BASE").unwrap_or_else(|_| "https://api.github.com".to_string())
 }
 
-fn resolve_release_info(client: &Client, owner: &str, repo: &str) -> Result<ReleaseInfo> {
-    let release = fetch_latest_release(client, owner, repo)?;
+fn resolve_release_info(
+    client: &Client,
+    owner: &str,
+    repo: &str,
+    version: Option<&str>,
+) -> Result<ReleaseInfo> {
+    let release = fetch_release(client, owner, repo, version)?;
     let asset = pick_asset(&release.assets, repo)?;
     let tag = release.tag_name.as_deref().unwrap_or("unknown").to_string();
 
@@ -293,6 +312,18 @@ fn resolve_release_info(client: &Client, owner: &str, repo: &str) -> Result<Rele
         asset_name: asset.name,
         asset_url: asset.browser_download_url,
     })
+}
+
+fn fetch_release(
+    client: &Client,
+    owner: &str,
+    repo: &str,
+    version: Option<&str>,
+) -> Result<Release> {
+    if let Some(version) = version {
+        return fetch_release_by_tag(client, owner, repo, version);
+    }
+    fetch_latest_release(client, owner, repo)
 }
 
 fn fetch_latest_release(client: &Client, owner: &str, repo: &str) -> Result<Release> {
@@ -308,6 +339,67 @@ fn fetch_latest_release(client: &Client, owner: &str, repo: &str) -> Result<Rele
     response
         .json::<Release>()
         .with_context(|| format!("parse release for {owner}/{repo}"))
+}
+
+fn fetch_release_by_tag(
+    client: &Client,
+    owner: &str,
+    repo: &str,
+    version: &str,
+) -> Result<Release> {
+    let base = github_api_base();
+    let base = base.trim_end_matches('/');
+    let candidates = release_tag_candidates(version);
+
+    for tag in candidates {
+        let url = format!("{base}/repos/{owner}/{repo}/releases/tags/{tag}");
+        let response = client
+            .get(&url)
+            .send()
+            .with_context(|| format!("fetch release {tag} for {owner}/{repo}"))?;
+
+        if response.status() == StatusCode::NOT_FOUND {
+            continue;
+        }
+
+        let response = response
+            .error_for_status()
+            .with_context(|| format!("bad response for {owner}/{repo}"))?;
+        return response
+            .json::<Release>()
+            .with_context(|| format!("parse release for {owner}/{repo}"));
+    }
+
+    bail!("release tag {version} not found for {owner}/{repo}")
+}
+
+fn release_tag_candidates(version: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut push_unique = |candidate: String| {
+        if !candidates.iter().any(|existing| existing == &candidate) {
+            candidates.push(candidate);
+        }
+    };
+
+    push_unique(version.to_string());
+    if let Some(stripped) = version.strip_prefix('v') {
+        if stripped
+            .chars()
+            .next()
+            .map(|ch| ch.is_ascii_digit())
+            .unwrap_or(false)
+        {
+            push_unique(stripped.to_string());
+        }
+    } else if version
+        .chars()
+        .next()
+        .map(|ch| ch.is_ascii_digit())
+        .unwrap_or(false)
+    {
+        push_unique(format!("v{version}"));
+    }
+    candidates
 }
 
 fn pick_asset(assets: &[Asset], repo_name: &str) -> Result<Asset> {
@@ -1102,6 +1194,8 @@ mod tests {
     #[test]
     fn is_repo_shape_reports_validity() {
         assert!(is_repo_shape("mxcl/yoink"));
+        assert!(is_repo_shape("mxcl/yoink@1.2.3"));
+        assert!(!is_repo_shape("mxcl/yoink@"));
         assert!(!is_repo_shape("mxcl"));
     }
 
@@ -1129,6 +1223,13 @@ mod tests {
             "arm" => assert!(arch.contains(&"arm")),
             other => assert!(arch.contains(&other)),
         }
+    }
+
+    #[test]
+    fn release_tag_candidates_handles_semver_prefixes() {
+        assert_eq!(release_tag_candidates("1.2.3"), vec!["1.2.3", "v1.2.3"]);
+        assert_eq!(release_tag_candidates("v1.2.3"), vec!["v1.2.3", "1.2.3"]);
+        assert_eq!(release_tag_candidates("beta"), vec!["beta"]);
     }
 
     #[test]
@@ -1653,6 +1754,32 @@ mod tests {
         assert_eq!(info.owner, "mxcl");
         assert_eq!(info.name, "tool");
         assert_eq!(info.tag, "v1.0.0");
+        assert_eq!(info.asset_name, "tool");
+
+        server.finish();
+    }
+
+    #[test]
+    #[serial]
+    fn release_info_accepts_version_suffix() {
+        let server = TestServer::new(|base| {
+            let mut responses = BTreeMap::new();
+            let url = format!("{base}/download/tool");
+            let body = format!(
+                "{{\"tag_name\":\"v1.2.3\",\"assets\":[{{\"name\":\"tool\",\"browser_download_url\":\"{url}\"}}]}}"
+            );
+            responses.insert(
+                "/repos/mxcl/tool/releases/tags/1.2.3".to_string(),
+                body.into_bytes(),
+            );
+            responses
+        });
+
+        let _guard = EnvGuard::set("YOINK_GITHUB_API_BASE", &server.base);
+        let info = release_info("mxcl/tool@1.2.3").expect("release info");
+        assert_eq!(info.owner, "mxcl");
+        assert_eq!(info.name, "tool");
+        assert_eq!(info.tag, "v1.2.3");
         assert_eq!(info.asset_name, "tool");
 
         server.finish();
