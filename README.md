@@ -94,7 +94,7 @@ gh version 2.86.0
 ```
 
 ```sh
-$ sh <(curl https://yoink.sh) -C $(mktemp -d) astral-sh/uv | xargs sudo install -m 755 -D /usr/local/bin
+$ sh <(curl https://yoink.sh) -C $(mktemp -d) astral-sh/uv | xargs -I{} sudo mv {} /usr/local/bin
 
 $ ls /usr/local/bin/uv*
 /usr/local/bin/uv
