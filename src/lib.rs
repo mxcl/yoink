@@ -54,6 +54,15 @@ pub fn release_info(repo: &str) -> Result<ReleaseInfo> {
     resolve_release_info(&client, &owner, &name, version.as_deref())
 }
 
+pub fn stream_asset<W: Write>(repo: &str, mut output: W) -> Result<()> {
+    let (owner, name, version) = parse_repo_ref(repo)?;
+    let client = github_client()?;
+    let info = resolve_release_info(&client, &owner, &name, version.as_deref())?;
+    download_asset_to_writer(&client, &info.asset_url, &mut output)?;
+    output.flush().context("flush streamed asset")?;
+    Ok(())
+}
+
 pub fn download_to_dir(repo: &str, dest_dir: &Path) -> Result<DownloadSummary> {
     let prepared = prepare_binary(repo)?;
     fs::create_dir_all(dest_dir).with_context(|| format!("create {}", dest_dir.display()))?;
@@ -574,16 +583,21 @@ fn asset_stem(name: &str) -> &str {
 }
 
 fn download_asset(client: &Client, url: &str, dest: &Path) -> Result<()> {
+    let mut file = fs::File::create(dest)
+        .with_context(|| format!("create download file {}", dest.display()))?;
+    download_asset_to_writer(client, url, &mut file)
+        .with_context(|| format!("write download to {}", dest.display()))?;
+    Ok(())
+}
+
+fn download_asset_to_writer(client: &Client, url: &str, writer: &mut impl Write) -> Result<()> {
     let mut response = client
         .get(url)
         .send()
         .with_context(|| format!("download asset {url}"))?
         .error_for_status()
         .with_context(|| format!("bad download response {url}"))?;
-    let mut file = fs::File::create(dest)
-        .with_context(|| format!("create download file {}", dest.display()))?;
-    io::copy(&mut response, &mut file)
-        .with_context(|| format!("write download to {}", dest.display()))?;
+    io::copy(&mut response, writer).with_context(|| format!("stream download from {url}"))?;
     Ok(())
 }
 
@@ -1722,6 +1736,34 @@ mod tests {
         let url = format!("{}/asset", server.base);
         download_asset(&client, &url, &dest).expect("download asset");
         assert_eq!(fs::read(&dest).expect("read"), b"hello");
+
+        server.finish();
+    }
+
+    #[test]
+    #[serial]
+    fn stream_asset_preserves_archive_bytes() {
+        let server = TestServer::new(|base| {
+            let mut responses = BTreeMap::new();
+            let url = format!("{base}/download/tool.tar.gz");
+            let body = format!(
+                "{{\"tag_name\":\"v1.0.0\",\"assets\":[{{\"name\":\"tool.tar.gz\",\"browser_download_url\":\"{url}\"}}]}}"
+            );
+            let tar = make_tar_gz_bytes(&[("tool", b"bin")]);
+            responses.insert(
+                "/repos/mxcl/tool/releases/latest".to_string(),
+                body.into_bytes(),
+            );
+            responses.insert("/download/tool.tar.gz".to_string(), tar);
+            responses
+        });
+
+        let _guard = EnvGuard::set("YOINK_GITHUB_API_BASE", &server.base);
+        let mut output = Vec::new();
+        stream_asset("mxcl/tool", &mut output).expect("stream asset");
+
+        let expected = make_tar_gz_bytes(&[("tool", b"bin")]);
+        assert_eq!(output, expected);
 
         server.finish();
     }

@@ -1,5 +1,6 @@
 use serde::Serialize;
 use std::env;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -44,6 +45,7 @@ where
 
     let mut json_output = false;
     let mut info_only = false;
+    let mut stream_output = false;
     let mut download_dir: Option<PathBuf> = None;
     let mut index = 0;
 
@@ -63,6 +65,11 @@ where
         }
         if arg == "-I" {
             info_only = true;
+            index += 1;
+            continue;
+        }
+        if arg == "--stream" {
+            stream_output = true;
             index += 1;
             continue;
         }
@@ -126,6 +133,11 @@ where
     };
     let rest: Vec<String> = args.iter().skip(index + 1).cloned().collect();
 
+    if stream_output && (json_output || info_only || download_dir.is_some()) {
+        eprintln!("yoink: --stream cannot be combined with -C, -j, or -I");
+        return ExitCode::from(2);
+    }
+
     if !yoink::is_repo_shape(repo) {
         eprintln!("yoink: expected owner/repo[@version] as the first argument");
         print_usage();
@@ -133,8 +145,8 @@ where
     }
 
     if !rest.is_empty() {
-        if info_only || json_output || download_dir.is_some() {
-            eprintln!("yoink: -C, -j, and -I require no additional args");
+        if info_only || json_output || stream_output || download_dir.is_some() {
+            eprintln!("yoink: -C, -j, -I, and --stream require no additional args");
             return ExitCode::from(2);
         }
         return match yoink::run(repo, &rest) {
@@ -167,7 +179,22 @@ where
         .unwrap_or_else(|| cwd.clone());
     let use_relative = download_dir == cwd;
 
-    if info_only {
+    if stream_output {
+        let mut stdout = std::io::stdout().lock();
+        match yoink::stream_asset(repo, &mut stdout) {
+            Ok(()) => {
+                if let Err(err) = stdout.flush() {
+                    eprintln!("yoink: {err:?}");
+                    return ExitCode::from(1);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("yoink: {err:?}");
+                ExitCode::from(1)
+            }
+        }
+    } else if info_only {
         match yoink::release_info(repo) {
             Ok(info) => {
                 let payload = InfoJson {
@@ -242,7 +269,7 @@ where
 
 fn print_usage() {
     eprintln!("usage:");
-    eprintln!("  yoink [-jI] [-C dir] <owner/repo[@version]> [args...]");
+    eprintln!("  yoink [-jI] [-C dir] [--stream] <owner/repo[@version]> [args...]");
     eprintln!("  yoink --version");
 }
 
@@ -334,6 +361,16 @@ mod tests {
     #[test]
     fn combined_flags_inline_dir_sets_download_dir() {
         let code = run_with_args(vec!["-jCtmp".to_string(), "bad".to_string()]);
+        assert_eq!(code, ExitCode::from(2));
+    }
+
+    #[test]
+    fn stream_cannot_be_combined_with_other_download_modes() {
+        let code = run_with_args(vec![
+            "--stream".to_string(),
+            "-j".to_string(),
+            "mxcl/tool".to_string(),
+        ]);
         assert_eq!(code, ExitCode::from(2));
     }
 
@@ -620,6 +657,16 @@ mod tests {
         assert_eq!(code, ExitCode::from(1));
 
         server.finish();
+    }
+
+    #[test]
+    fn stream_rejects_additional_args() {
+        let code = run_with_args(vec![
+            "--stream".to_string(),
+            "mxcl/tool".to_string(),
+            "arg".to_string(),
+        ]);
+        assert_eq!(code, ExitCode::from(2));
     }
 
     struct EnvGuard {

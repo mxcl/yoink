@@ -24,6 +24,21 @@ brewx 0.4.2
 > $ sh <(curl https://yoink.sh) -C ~/.local/bin mxcl/yoink
 > ```
 
+To stream the raw release asset to stdout instead:
+
+```sh
+$ sh <(curl https://yoink.sh) --stream sharkdp/bat | tar -tzf -
+bat-v0.26.0-x86_64-unknown-linux-musl/
+bat-v0.26.0-x86_64-unknown-linux-musl/bat
+```
+
+`--stream` writes the selected asset byte-for-byte. Archives are not
+unpacked. It is a useful flag for installation one-liners, eg:
+
+```sh
+$ sh <(curl https://yoink.sh) --stream astral-sh/uv | tar -xzf -C /usr/local/bin --strip-components=1
+```
+
 
 ## Executing Standalone Binaries
 
